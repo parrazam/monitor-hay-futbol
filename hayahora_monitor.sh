@@ -73,7 +73,7 @@ send_ntfy() {
         -H "Priority: ${priority}" \
         -H "Tags: ${tags}" \
         -H "Click: https://hayahora.futbol" \
-        "${auth_args[@]}" \
+        ${auth_args[@]+"${auth_args[@]}"} \
         --data-raw "$body" \
         "$NTFY_URL"; then
         log "Ntfy: notificación enviada"

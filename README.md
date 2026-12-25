@@ -65,6 +65,8 @@ Si la API cae, es Uptime Kuma quien avisa al dejar de recibir heartbeats. Config
 
 ## Tests
 
+Necesitan `python3`, además de los requisitos del script. No usan servicios ni credenciales reales.
+
 ```bash
 bash test_hayahora_monitor.sh
 ```
