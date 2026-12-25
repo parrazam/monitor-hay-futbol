@@ -716,7 +716,7 @@
       <p class="hero-sub">
         Script bash que monitoriza los bloqueos de LaLiga via la API de
         <a href="https://hayahora.futbol" target="_blank" rel="noopener">hayahora.futbol</a>
-        y te avisa via Ntfy cuando empieza o termina la censura.
+        y te avisa via <a href="https://ntfy.sh" target="_blank" rel="noopener">Ntfy</a> cuando empieza o termina la censura.
       </p>
       <div class="hero-cta">
         <a class="btn btn-primary" href="https://github.com/parrazam/monitor-hay-futbol" target="_blank" rel="noopener">
@@ -773,6 +773,7 @@
       <h2>En menos de un minuto</h2>
       <p class="section-intro">
         Solo necesitas <code>bash</code>, <code>curl</code> y <code>jq</code>. Disponibles en cualquier distro Linux moderna.
+        Y un topic de Ntfy donde recibir los avisos.
       </p>
 
       <h3 class="subsection">Requisitos</h3>
@@ -791,7 +792,7 @@
 
 <span class="c-comment"># 2. Crea tu .env a partir de la plantilla</span>
 <span class="c-cmd">cp</span> env.example .env
-<span class="c-comment"># Edita .env con la URL de tu topic de Ntfy</span>
+<span class="c-comment"># Edita .env con la URL de tu topic de Ntfy (y el token, si está protegido)</span>
 
 <span class="c-comment"># 3. Prueba que funciona</span>
 <span class="c-cmd">bash</span> hayahora_monitor.sh</code></pre>

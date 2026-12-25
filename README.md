@@ -14,13 +14,16 @@ Cuando LaLiga bloquea, >90% de las IPs se bloquean simultáneamente. Las IPs sue
 ## Requisitos
 
 - `bash`, `curl`, `jq`
+- Un topic de Ntfy, en [ntfy.sh](https://ntfy.sh) o en tu propio servidor
 
 ## Configuración
 
 ```bash
 cp env.example .env
-# Editar .env con la URL de tu topic de Ntfy
+# Editar .env con la URL de tu topic de Ntfy (y NTFY_TOKEN si está protegido)
 ```
+
+> **Si vienes de la versión con Mattermost:** define `NTFY_URL`, ahora obligatoria, y borra las variables `MATTERMOST_*` de tu `.env`; ya no se usan.
 
 Variables requeridas:
 
@@ -36,7 +39,7 @@ Variables opcionales:
 | `CURL_TIMEOUT` | `15` | Timeout de curl en segundos |
 | `BLOCK_THRESHOLD_PCT` | `50` | % mínimo de IPs bloqueadas en un ISP para considerar bloqueo real |
 | `UPTIME_KUMA_PUSH_URL` | — | Si se define, se envía un GET como heartbeat al finalizar con éxito (tanto si hay cambios como si no). Entrecomilla el valor si la URL lleva `&`. |
-| `NTFY_TOKEN` | — | Token Bearer opcional para Ntfy si el topic está protegido. |
+| `NTFY_TOKEN` | — | Token de acceso de Ntfy, necesario si el topic está protegido. Debe tener permiso de escritura en él. |
 
 ## Qué pasa cuando algo falla
 
