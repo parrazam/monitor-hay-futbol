@@ -1,11 +1,11 @@
 # CLAUDE.md
 
-Script bash que monitoriza bloqueos de LaLiga via la API de hayahora.futbol y notifica en Mattermost. Opcionalmente envía heartbeats a Uptime Kuma (siempre que termine con éxito) y notificaciones a Ntfy cuando falla.
+Script bash que monitoriza bloqueos de LaLiga via la API de hayahora.futbol y notifica via Ntfy. Opcionalmente envía heartbeats a Uptime Kuma (siempre que termine con éxito).
 
 ## Estructura
 
-- `hayahora_monitor.sh` — Script principal. Consulta la API, evalúa el estado por proporción de IPs bloqueadas por ISP y notifica en Mattermost solo cuando hay cambio de estado.
-- `test_hayahora_monitor.sh` — Tests de integración. Levanta servidores HTTP mock (API + Mattermost) y verifica transiciones de estado.
+- `hayahora_monitor.sh` — Script principal. Consulta la API, evalúa el estado por proporción de IPs bloqueadas por ISP y notifica via Ntfy solo cuando hay cambio de estado.
+- `test_hayahora_monitor.sh` — Tests de integración. Levanta servidores HTTP mock (API + Ntfy + Kuma) y verifica transiciones de estado.
 - `env.example` — Plantilla de configuración.
 - `.env` — Configuración real (no en git).
 - `.hayahora_last_state` — Fichero de estado con `true` o `false` (no en git).
@@ -17,7 +17,8 @@ El bloqueo se determina por **proporción**: para cada ISP se calcula el % de IP
 ## Observabilidad
 
 - `UPTIME_KUMA_PUSH_URL` (opcional): se hace GET al finalizar con éxito incluso cuando no hay cambios de estado, para que Kuma reciba heartbeat en cada ejecución.
-- `NTFY_URL` + `NTFY_TOKEN` (opcionales): en caso de fallo, `die()` y el trap `ERR` envían título + paso (`CURRENT_STEP`) + motivo/línea/comando. `CURRENT_STEP` se actualiza al inicio de cada sección para dar contexto.
+- API no disponible (error de curl/HTTP, respuesta no JSON o `.data` vacío): `api_unavailable()` solo registra el error y sale con 1, sin Ntfy ni heartbeat y sin tocar el estado. Kuma avisa si la caída se prolonga.
+- `NTFY_URL` (obligatoria) + `NTFY_TOKEN` (opcional): reciben los cambios de estado y los fallos. En los demás fallos, `die()` y el trap `ERR` envían título + paso (`CURRENT_STEP`) + motivo/línea/comando. `CURRENT_STEP` se actualiza al inicio de cada sección para dar contexto.
 
 ## Tests
 

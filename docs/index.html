@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>hay-futbol — Monitor de bloqueos de LaLiga</title>
-  <meta name="description" content="Script bash que monitoriza los bloqueos de LaLiga via la API de hayahora.futbol y notifica en Mattermost cuando el estado cambia.">
+  <meta name="description" content="Script bash que monitoriza los bloqueos de LaLiga via la API de hayahora.futbol y notifica via Ntfy cuando el estado cambia.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -716,7 +716,7 @@
       <p class="hero-sub">
         Script bash que monitoriza los bloqueos de LaLiga via la API de
         <a href="https://hayahora.futbol" target="_blank" rel="noopener">hayahora.futbol</a>
-        y publica en Mattermost cuando empieza o termina la censura.
+        y te avisa via <a href="https://ntfy.sh" target="_blank" rel="noopener">Ntfy</a> cuando empieza o termina la censura.
       </p>
       <div class="hero-cta">
         <a class="btn btn-primary" href="https://github.com/parrazam/monitor-hay-futbol" target="_blank" rel="noopener">
@@ -773,6 +773,7 @@
       <h2>En menos de un minuto</h2>
       <p class="section-intro">
         Solo necesitas <code>bash</code>, <code>curl</code> y <code>jq</code>. Disponibles en cualquier distro Linux moderna.
+        Y un topic de Ntfy donde recibir los avisos.
       </p>
 
       <h3 class="subsection">Requisitos</h3>
@@ -791,7 +792,7 @@
 
 <span class="c-comment"># 2. Crea tu .env a partir de la plantilla</span>
 <span class="c-cmd">cp</span> env.example .env
-<span class="c-comment"># Edita .env con los datos de tu Mattermost</span>
+<span class="c-comment"># Edita .env con la URL de tu topic de Ntfy (y el token, si está protegido)</span>
 
 <span class="c-comment"># 3. Prueba que funciona</span>
 <span class="c-cmd">bash</span> hayahora_monitor.sh</code></pre>
@@ -805,7 +806,7 @@
       <span class="eyebrow">Observabilidad</span>
       <h2>¿Y si el script falla?</h2>
       <p class="section-intro">
-        Dos integraciones opcionales para saber siempre si el monitor está vivo y por qué se cayó si se cae.
+        Uptime Kuma (opcional) vigila que el monitor siga vivo, y Ntfy te cuenta por qué se cayó si se cae.
       </p>
 
       <div class="grid-2">
@@ -815,8 +816,8 @@
           </div>
           <h3>Uptime Kuma</h3>
           <p>
-            Conecta el monitor con Uptime Kuma para recibir un latido en cada ejecución. Si el cron deja
-            de correr, te enteras al instante.
+            Conecta el monitor con Uptime Kuma para recibir un latido en cada ejecución correcta. Si el
+            cron deja de correr o la API no responde, Kuma te avisa.
           </p>
         </div>
         <div class="feature-card">
@@ -825,7 +826,7 @@
           </div>
           <h3>Ntfy</h3>
           <p>
-            Si algo se rompe, te llega una notificación push a Ntfy con el paso exacto donde falló
+            Si el script se rompe, te llega una notificación push a Ntfy con el paso exacto donde falló
             y el motivo. Sin sorpresas silenciosas.
           </p>
         </div>

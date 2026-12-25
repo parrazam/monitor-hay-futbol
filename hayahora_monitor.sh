@@ -3,13 +3,15 @@
 # hayahora_monitor.sh - Monitor de bloqueos de LaLiga via hayahora.futbol
 #
 # Consulta la API de hayahora.futbol, determina si hay bloqueo activo
-# (= hay fútbol y LaLiga está censurando) y notifica en Mattermost
-# SOLO cuando el estado cambia (de bloqueado a libre o viceversa).
+# (= hay fútbol y LaLiga está censurando) y notifica via Ntfy SOLO cuando
+# el estado cambia (de bloqueado a libre o viceversa).
 #
-# Guarda un fichero mínimo (~/.hayahora_last_state) con el timestamp del
-# último cambio procesado. Si el timestamp más reciente de la API coincide,
-# no hay cambio → no se notifica. Así es seguro ejecutarlo con alta
-# frecuencia sin spam en el canal.
+# Guarda un fichero mínimo (.hayahora_last_state) con el último estado
+# notificado (true/false). Si el estado actual coincide, no se notifica. Así es
+# seguro ejecutarlo con alta frecuencia sin spam.
+#
+# Si la API no está disponible, solo se registra el error y se omite el
+# heartbeat: es Uptime Kuma quien avisa si la caída se prolonga.
 #
 # Uso con cron (cada 2-5 minutos):
 #   */3 * * * * /ruta/a/hayahora_monitor.sh >> /var/log/hayahora.log 2>&1
@@ -37,9 +39,7 @@ source "$ENV_FILE"
 set +a
 
 # ── Validar variables requeridas ─────────────────────────────────────────────
-: "${MATTERMOST_URL:?ERROR: MATTERMOST_URL no definida en .env}"
-: "${MATTERMOST_TOKEN:?ERROR: MATTERMOST_TOKEN no definida en .env}"
-: "${MATTERMOST_CHANNEL_ID:?ERROR: MATTERMOST_CHANNEL_ID no definida en .env}"
+: "${NTFY_URL:?ERROR: NTFY_URL no definida en .env}"
 
 # Opcionales con defaults
 API_URL="${API_URL:-https://hayahora.futbol/estado/data.json}"
@@ -52,9 +52,7 @@ BLOCK_THRESHOLD_PCT="${BLOCK_THRESHOLD_PCT:-50}"
 # (Opcional) URL de push de Uptime Kuma. Si está definida, se enviará un
 # GET al finalizar la ejecución con éxito como heartbeat.
 UPTIME_KUMA_PUSH_URL="${UPTIME_KUMA_PUSH_URL:-}"
-# (Opcional) URL de Ntfy para notificar fallos del script. Si está definida,
-# se enviará una alerta cuando el script falle indicando el paso y motivo.
-NTFY_URL="${NTFY_URL:-}"
+# (Opcional) Token Bearer de Ntfy, si el topic está protegido.
 NTFY_TOKEN="${NTFY_TOKEN:-}"
 
 # ── Funciones ────────────────────────────────────────────────────────────────
@@ -65,27 +63,40 @@ log() {
 
 CURRENT_STEP="inicialización"
 
+# send_ntfy TITULO CUERPO PRIORIDAD TAGS
 send_ntfy() {
-    [[ -z "$NTFY_URL" ]] && return 0
-    local title="$1" body="$2"
+    local title="$1" body="$2" priority="$3" tags="$4"
     local auth_args=()
     [[ -n "$NTFY_TOKEN" ]] && auth_args=(-H "Authorization: Bearer ${NTFY_TOKEN}")
-    curl -fsS -o /dev/null --max-time "$CURL_TIMEOUT" \
+    if curl -fsS -o /dev/null --max-time "$CURL_TIMEOUT" \
         -H "Title: ${title}" \
-        -H "Priority: high" \
-        -H "Tags: rotating_light" \
+        -H "Priority: ${priority}" \
+        -H "Tags: ${tags}" \
+        -H "Click: https://hayahora.futbol" \
         "${auth_args[@]}" \
-        -d "$body" \
-        "$NTFY_URL" \
-        || log "WARN: no se pudo enviar notificación a Ntfy" >&2
+        --data-raw "$body" \
+        "$NTFY_URL"; then
+        log "Ntfy: notificación enviada"
+    else
+        log "ERROR: no se pudo enviar la notificación a Ntfy" >&2
+        return 1
+    fi
 }
 
+# Fallo que requiere atención: registra, notifica y termina.
 die() {
     local msg="$1"
     log "ERROR: $msg" >&2
     send_ntfy "hayahora_monitor: fallo en '${CURRENT_STEP}'" \
         "Paso: ${CURRENT_STEP}
-Motivo: ${msg}"
+Motivo: ${msg}" high warning || true
+    exit 1
+}
+
+# API caída o sin datos útiles: solo registra y termina sin heartbeat ni
+# notificación. El estado guardado no se toca.
+api_unavailable() {
+    log "ERROR: API no disponible: $1. Se omite el heartbeat." >&2
     exit 1
 }
 
@@ -97,7 +108,7 @@ on_unexpected_error() {
         "Paso: ${CURRENT_STEP}
 Línea: ${line}
 Comando: ${cmd}
-Exit code: ${code}"
+Exit code: ${code}" high warning || true
     exit "$code"
 }
 trap 'on_unexpected_error "$LINENO" "$BASH_COMMAND"' ERR
@@ -111,39 +122,23 @@ send_heartbeat() {
     fi
 }
 
-send_mattermost() {
-    local message="$1"
-    local payload
-
-    payload=$(jq -n --arg ch "$MATTERMOST_CHANNEL_ID" --arg msg "$message" \
-        '{channel_id: $ch, message: $msg}')
-
-    local http_code
-    http_code=$(curl -s -o /dev/null -w "%{http_code}" \
-        --max-time "$CURL_TIMEOUT" \
-        -X POST \
-        -H "Authorization: Bearer ${MATTERMOST_TOKEN}" \
-        -H "Content-Type: application/json" \
-        -d "$payload" \
-        "${MATTERMOST_URL}/api/v4/posts")
-
-    if [[ "$http_code" -ge 200 && "$http_code" -lt 300 ]]; then
-        log "Mattermost: mensaje enviado (HTTP ${http_code})"
-    else
-        log "ERROR: Mattermost respondió HTTP ${http_code}" >&2
-        return 1
-    fi
-}
-
 # ── Obtener datos de la API ──────────────────────────────────────────────────
 
 CURRENT_STEP="consulta a la API de hayahora.futbol"
 log "Consultando API: ${API_URL}"
 
-API_RESPONSE=$(curl -s --max-time "$CURL_TIMEOUT" -f "$API_URL") || {
-    send_mattermost ":warning: **hayahora_monitor**: No se pudo contactar con la API de hayahora.futbol. ¿Estará bloqueada también?" || true
-    die "No se pudo contactar con la API (${API_URL})"
-}
+API_RESPONSE=$(curl -fsS --max-time "$CURL_TIMEOUT" "$API_URL") \
+    || api_unavailable "no se pudo contactar con ${API_URL}"
+
+# Respuesta vacía o que no es JSON (p. ej. una página de error con HTTP 200)
+if ! printf '%s' "$API_RESPONSE" | jq -e 'type' >/dev/null 2>&1; then
+    api_unavailable "la respuesta no es JSON. Muestra (300B): ${API_RESPONSE:0:300}"
+fi
+
+# Sin entradas no se puede saber si hay bloqueo; no confundir con "libre"
+if printf '%s' "$API_RESPONSE" | jq -e '.data? == []' >/dev/null; then
+    api_unavailable "la respuesta no contiene ninguna entrada (.data vacío)"
+fi
 
 # ── Analizar JSON ────────────────────────────────────────────────────────────
 # Estrategia por proporción:
@@ -179,8 +174,7 @@ if ! ISP_STATS=$(echo "$API_RESPONSE" | jq --argjson threshold "$BLOCK_THRESHOLD
       }
 ' 2>"$JQ_STDERR"); then
     JQ_ERR=$(<"$JQ_STDERR")
-    SAMPLE=$(printf '%s' "$API_RESPONSE" | head -c 300)
-    die "jq falló analizando el JSON de la API. Error: ${JQ_ERR}. Muestra (300B): ${SAMPLE}"
+    die "jq falló analizando el JSON de la API. Error: ${JQ_ERR}. Muestra (300B): ${API_RESPONSE:0:300}"
 fi
 
 if [[ -z "$ISP_STATS" || "$ISP_STATS" == "null" ]]; then
@@ -191,7 +185,7 @@ BLOCK_ACTIVE=$(echo "$ISP_STATS" | jq -r '.any_over_threshold')
 LAST_UPDATE=$(echo "$API_RESPONSE" | jq -r '.lastUpdate')
 TOTAL_ENTRIES=$(echo "$API_RESPONSE" | jq '.data | length')
 BLOCKED_COUNT=$(echo "$API_RESPONSE" | jq '[.data[] | select(.stateChanges[-1].state == true)] | length')
-BLOCKED_ISPS=$(echo "$ISP_STATS" | jq -r '[.isps[] | select(.blocked > 0) | "  - \(.isp): \(.blocked)/\(.total) (\(.pct | round)%)"] | join("\n")')
+BLOCKED_ISPS=$(echo "$ISP_STATS" | jq -r '[.isps[] | select(.blocked > 0) | "• \(.isp): \(.blocked)/\(.total) (\(.pct | round)%)"] | join("\n")')
 BLOCKED_ISPS_OVER=$(echo "$ISP_STATS" | jq -r '.blocked_isps_over | join(", ")')
 
 # El estado efectivo: true solo si algún ISP supera el umbral
@@ -205,8 +199,8 @@ log "Umbral: ${BLOCK_THRESHOLD_PCT}% | Bloqueo activo: ${BLOCK_ACTIVE}"
 log "Bloqueados: ${BLOCKED_COUNT}/${TOTAL_ENTRIES} entradas | Detalle ISPs: ${BLOCKED_ISPS}"
 
 # ── Detectar cambio de estado ────────────────────────────────────────────────
-# Fichero de estado: una línea con "TIMESTAMP|STATE" del último cambio notificado.
-# Si el timestamp+state actual coincide con el guardado → sin cambios → no notificar.
+# Fichero de estado: una línea con el último estado notificado (true/false).
+# Si el estado actual coincide con el guardado → sin cambios → no notificar.
 
 CURRENT_STEP="detección de cambio de estado"
 PREV_RECORD=""
@@ -228,50 +222,38 @@ log "¡Cambio detectado! Anterior: '${PREV_RECORD:-<primera ejecución>}' → Ac
 # ── Construir y enviar mensaje ───────────────────────────────────────────────
 
 if [[ "$LATEST_STATE" == "true" ]]; then
-    MSG=$(cat <<EOF
-:rotating_light: **¡HAY FÚTBOL! LaLiga está censurando Internet** :rotating_light:
+    TITLE="¡HAY FÚTBOL! LaLiga está censurando Internet"
+    PRIORITY="high"
+    TAGS="rotating_light"
+    MSG="${BLOCKED_COUNT} de ${TOTAL_ENTRIES} entradas bloqueadas.
+ISPs afectados (≥${BLOCK_THRESHOLD_PCT}%): ${BLOCKED_ISPS_OVER}
 
-Se han detectado **bloqueos activos** en las IPs monitorizadas por [hayahora.futbol](https://hayahora.futbol).
-
-| Dato | Valor |
-|:--|:--|
-| Entradas bloqueadas | **${BLOCKED_COUNT}** de ${TOTAL_ENTRIES} |
-| ISPs afectados (>${BLOCK_THRESHOLD_PCT}%) | ${BLOCKED_ISPS_OVER} |
-| Última actualización API | ${LAST_UPDATE} |
-
-**IPs bloqueadas por ISP:**
 ${BLOCKED_ISPS}
 
-:point_right: Si no puedes acceder a alguna web, prueba con una VPN.
-EOF
-    )
-    log "BLOQUEO ACTIVO → enviando alerta a Mattermost"
+Si no puedes acceder a alguna web, prueba con una VPN.
+Datos de la API: ${LAST_UPDATE}"
+    log "BLOQUEO ACTIVO → enviando alerta a Ntfy"
 else
-    MSG=$(cat <<EOF
-:white_check_mark: **Se acabó el fútbol — Internet libre de nuevo**
-
-Los bloqueos de LaLiga han cesado según [hayahora.futbol](https://hayahora.futbol).
-
-| Dato | Valor |
-|:--|:--|
-| Última actualización API | ${LAST_UPDATE} |
-
-**IPs bloqueadas por ISP:**
-${BLOCKED_ISPS:-  - Ninguna}
-
-:tada: Puedes navegar tranquilamente.
-EOF
-    )
-    log "BLOQUEO FINALIZADO → enviando aviso a Mattermost"
+    TITLE="Se acabó el fútbol: Internet libre de nuevo"
+    PRIORITY="default"
+    TAGS="white_check_mark"
+    MSG="Los bloqueos de LaLiga han cesado.
+${BLOCKED_ISPS:+
+IPs residuales bloqueadas:
+${BLOCKED_ISPS}
+}
+Datos de la API: ${LAST_UPDATE}"
+    log "BLOQUEO FINALIZADO → enviando aviso a Ntfy"
 fi
 
-CURRENT_STEP="envío de notificación a Mattermost"
-if send_mattermost "$MSG"; then
+CURRENT_STEP="envío de notificación a Ntfy"
+if send_ntfy "$TITLE" "$MSG" "$PRIORITY" "$TAGS"; then
     # Solo guardar estado si el envío fue exitoso (así reintenta en la próxima)
     echo "$CURRENT_RECORD" > "$STATE_FILE"
     log "Estado guardado en ${STATE_FILE}"
 else
-    die "No se pudo enviar mensaje a Mattermost; no se guarda estado (reintentará en la próxima ejecución)"
+    log "ERROR: no se guarda estado; se reintentará en la próxima ejecución. Se omite el heartbeat." >&2
+    exit 1
 fi
 
 CURRENT_STEP="push de heartbeat a Uptime Kuma"
