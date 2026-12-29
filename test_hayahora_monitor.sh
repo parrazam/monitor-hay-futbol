@@ -6,13 +6,30 @@ MONITOR_SCRIPT="${SCRIPT_DIR}/hayahora_monitor.sh"
 WORK_DIR=$(mktemp -d)
 PASSED=0
 FAILED=0
-PORT_BASE=19870
+MOCK_PID=""
+
+stop_mock() {
+    [[ -z "$MOCK_PID" ]] && return 0
+    kill "$MOCK_PID" 2>/dev/null || true
+    wait "$MOCK_PID" 2>/dev/null || true
+    MOCK_PID=""
+}
 
 cleanup() {
-    jobs -p | xargs -r kill 2>/dev/null || true
+    stop_mock
     rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
+
+for cmd in curl jq python3; do
+    if ! command -v "$cmd" >/dev/null; then
+        echo "ERROR: los tests necesitan '${cmd}' y no está instalado" >&2
+        exit 1
+    fi
+done
+
+# El servidor simulado es local: no debe pasar por ningún proxy
+export NO_PROXY="127.0.0.1" no_proxy="127.0.0.1"
 
 echo "========================================"
 echo " Test suite: hayahora_monitor.sh"
@@ -31,50 +48,59 @@ JSON
 
 # ── Helper: montar entorno de integración ────────────────────────────────────
 
-# start_mock_* FICHERO PUERTO
-start_mock_api() {
-    python3 -c "
-import http.server,threading,os,sys
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200); self.send_header('Content-Type','application/json'); self.end_headers()
-        self.wfile.write(open(sys.argv[1],'rb').read())
-        threading.Timer(0.1,os._exit,[0]).start()
-    def log_message(self,*a): pass
-http.server.HTTPServer(('127.0.0.1',int(sys.argv[2])),H).serve_forever()
-" "$1" "$2" &
-}
+# Un único servidor simula los tres servicios en un puerto libre:
+#   GET /data → API     GET /api/push/... → Uptime Kuma     POST → Ntfy
+# TCPServer en vez de HTTPServer: este último resuelve el nombre del host al
+# arrancar, lo que puede tardar varios segundos según el DNS de la máquina.
+cat > "${WORK_DIR}/mock.py" <<'PY'
+import http.server, os, socketserver, sys
+api_file, ntfy_out, kuma_out, port_file = sys.argv[1:]
 
-start_mock_kuma() {
-    python3 -c "
-import http.server,threading,os,sys
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        open(sys.argv[1],'ab').write(b'ping ' + self.path.encode() + b'\n')
-        self.send_response(200); self.end_headers(); self.wfile.write(b'OK')
-        threading.Timer(0.1,os._exit,[0]).start()
-    def log_message(self,*a): pass
-http.server.HTTPServer(('127.0.0.1',int(sys.argv[2])),H).serve_forever()
-" "$1" "$2" &
-}
+def append(path, data):
+    with open(path, 'ab') as f:
+        f.write(data)
 
-start_mock_ntfy() {
-    python3 -c "
-import http.server,threading,os,sys
 class H(http.server.BaseHTTPRequestHandler):
+    def reply(self, body):
+        self.send_response(200); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        if self.path.startswith('/api/push/'):
+            append(kuma_out, b'ping ' + self.path.encode() + b'\n')
+            self.reply(b'OK')
+        else:
+            with open(api_file, 'rb') as f:
+                self.reply(f.read())
     def do_POST(self):
-        body=self.rfile.read(int(self.headers.get('Content-Length',0)))
-        title=self.headers.get('Title','')
-        auth=self.headers.get('Authorization','')
-        with open(sys.argv[1],'ab') as f:
-            f.write(b'TITLE=' + title.encode('latin-1') + b'\n')
-            f.write(b'AUTH=' + auth.encode() + b'\n')
-            f.write(b'BODY=' + body + b'\n---\n')
-        self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
-        threading.Timer(0.1,os._exit,[0]).start()
-    def log_message(self,*a): pass
-http.server.HTTPServer(('127.0.0.1',int(sys.argv[2])),H).serve_forever()
-" "$1" "$2" &
+        body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        title = self.headers.get('Title', '').encode('latin-1')
+        auth = self.headers.get('Authorization', '').encode()
+        append(ntfy_out, b'TITLE=' + title + b'\nAUTH=' + auth + b'\nBODY=' + body + b'\n---\n')
+        self.reply(b'ok')
+    def log_message(self, *a): pass
+
+server = socketserver.TCPServer(('127.0.0.1', 0), H)
+with open(port_file + '.tmp', 'w') as f:
+    f.write(str(server.server_address[1]))
+os.rename(port_file + '.tmp', port_file)
+server.serve_forever()
+PY
+
+# start_mock API_JSON_FILE — espera a que arranque y deja el puerto en MOCK_PORT
+start_mock() {
+    local port_file="${T}/port" i
+    stop_mock
+    python3 "${WORK_DIR}/mock.py" "$1" "$NTFY_BODY_FILE" "$KUMA_BODY_FILE" "$port_file" &
+    MOCK_PID=$!
+    for ((i = 0; i < 300; i++)); do
+        if [[ -f "$port_file" ]]; then
+            MOCK_PORT=$(cat "$port_file")
+            return 0
+        fi
+        kill -0 "$MOCK_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    echo "ERROR: el servidor simulado no ha arrancado; no se pueden ejecutar los tests" >&2
+    exit 1
 }
 
 # setup_test TEST_DIR API_JSON_FILE STATE_FILE_CONTENT(optional)
@@ -82,9 +108,6 @@ http.server.HTTPServer(('127.0.0.1',int(sys.argv[2])),H).serve_forever()
 # Sets globals: T, NTFY_BODY_FILE, KUMA_BODY_FILE, T_STATE_FILE
 setup_test() {
     local test_dir="$1" api_json="$2" prev_state="${3:-}"
-    PORT_BASE=$((PORT_BASE + 3))
-    local api_port=$PORT_BASE ntfy_port=$((PORT_BASE + 1)) kuma_port=$((PORT_BASE + 2))
-
     T="${WORK_DIR}/${test_dir}"
     NTFY_BODY_FILE="${T}/ntfy_body.txt"
     KUMA_BODY_FILE="${T}/kuma_body.txt"
@@ -93,11 +116,16 @@ setup_test() {
     cp "$MONITOR_SCRIPT" "$T/hayahora_monitor.sh"
     chmod +x "$T/hayahora_monitor.sh"
 
+    start_mock "$api_json"
+    local base="http://127.0.0.1:${MOCK_PORT}"
+    local api_url="${base}/data"
+    [[ -z "$api_json" ]] && api_url="http://127.0.0.1:1"
+
     cat > "$T/.env" <<ENV
-NTFY_URL=http://127.0.0.1:${ntfy_port}/mi-topic
+NTFY_URL=${base}/mi-topic
 NTFY_TOKEN=secreto123
-UPTIME_KUMA_PUSH_URL=http://127.0.0.1:${kuma_port}/api/push/abc?status=up
-API_URL=http://127.0.0.1:${api_port}
+UPTIME_KUMA_PUSH_URL=${base}/api/push/abc?status=up
+API_URL=${api_url}
 CURL_TIMEOUT=5
 STATE_FILE=${T_STATE_FILE}
 ENV
@@ -105,11 +133,6 @@ ENV
     if [[ -n "$prev_state" ]]; then
         echo "$prev_state" > "$T_STATE_FILE"
     fi
-
-    [[ -n "$api_json" ]] && start_mock_api "$api_json" "$api_port"
-    start_mock_ntfy "$NTFY_BODY_FILE" "$ntfy_port"
-    start_mock_kuma "$KUMA_BODY_FILE" "$kuma_port"
-    sleep 0.4
 }
 
 # run_expect_failure PATRON ETIQUETA
@@ -122,7 +145,6 @@ run_expect_failure() {
     else
         echo "  ✗ ${label} (patrón '${pattern}' no está en la salida: ${output})"; FAILED=$((FAILED+1))
     fi
-    sleep 0.3
 }
 
 assert_no_file() {
@@ -156,7 +178,6 @@ assert_file_contains() {
 echo "── Test 1: Primera ejecución con bloqueo → notifica ──"
 setup_test "t1" "${WORK_DIR}/api_blocked.json"
 "$T/hayahora_monitor.sh" 2>&1 | grep -E "(Cambio|BLOQUEO|Finalizado)" || true
-sleep 0.3
 
 assert_file_contains "$NTFY_BODY_FILE" "LaLiga" "Alerta de bloqueo enviada"
 assert_file_contains "$NTFY_BODY_FILE" "AUTH=Bearer secreto123" "Ntfy recibe token Bearer"
@@ -168,7 +189,6 @@ echo "── Test 2: Misma ejecución sin cambios → no notifica ──"
 setup_test "t2" "${WORK_DIR}/api_blocked.json" "true"
 OUTPUT=$("$T/hayahora_monitor.sh" 2>&1) || true
 echo "$OUTPUT" | grep -E "(Sin cambios)" || true
-sleep 0.3
 
 assert_no_file "$NTFY_BODY_FILE" "No se envió mensaje (correcto)"
 echo ""
@@ -177,7 +197,6 @@ echo ""
 echo "── Test 3: Transición bloqueado → libre → notifica ──"
 setup_test "t3" "${WORK_DIR}/api_free.json" "true"
 "$T/hayahora_monitor.sh" 2>&1 | grep -E "(Cambio|FINALIZADO|Finalizado)" || true
-sleep 0.3
 
 assert_file_contains "$NTFY_BODY_FILE" "Internet libre" "Mensaje de desbloqueo enviado"
 assert_state_file "$T_STATE_FILE" "false" "Estado actualizado a false"
@@ -187,7 +206,6 @@ echo ""
 echo "── Test 4: Transición libre → bloqueado → notifica ──"
 setup_test "t4" "${WORK_DIR}/api_blocked.json" "false"
 "$T/hayahora_monitor.sh" 2>&1 | grep -E "(Cambio|BLOQUEO|Finalizado)" || true
-sleep 0.3
 
 assert_file_contains "$NTFY_BODY_FILE" "LaLiga" "Alerta de bloqueo enviada"
 assert_state_file "$T_STATE_FILE" "true" "Estado actualizado a true"
@@ -198,7 +216,6 @@ echo "── Test 5: Sin cambios en estado libre → no notifica ──"
 setup_test "t5" "${WORK_DIR}/api_free.json" "false"
 OUTPUT=$("$T/hayahora_monitor.sh" 2>&1) || true
 echo "$OUTPUT" | grep -E "(Sin cambios)" || true
-sleep 0.3
 
 assert_no_file "$NTFY_BODY_FILE" "No se envió mensaje (correcto)"
 echo ""
@@ -219,7 +236,6 @@ echo ""
 echo "── Test 7: Uptime Kuma push tras cambio de estado ──"
 setup_test "t7" "${WORK_DIR}/api_blocked.json"
 "$T/hayahora_monitor.sh" 2>&1 | grep -E "(Uptime Kuma|Finalizado)" || true
-sleep 0.3
 
 assert_file_contains "$KUMA_BODY_FILE" "ping " "Uptime Kuma recibió el push"
 echo ""
@@ -228,7 +244,6 @@ echo ""
 echo "── Test 8: Uptime Kuma push aunque no haya cambios ──"
 setup_test "t8" "${WORK_DIR}/api_blocked.json" "true"
 "$T/hayahora_monitor.sh" 2>&1 | grep -E "(Sin cambios|Uptime Kuma)" || true
-sleep 0.3
 
 assert_no_file "$NTFY_BODY_FILE" "No se notificó a Ntfy (sin cambios)"
 assert_file_contains "$KUMA_BODY_FILE" "ping " "Uptime Kuma recibió el push aunque no hubiera cambios"
@@ -280,7 +295,7 @@ echo ""
 # ── Test 14: NTFY_URL es obligatoria ────────────────────────────────────────
 echo "── Test 14: Sin NTFY_URL debe fallar ──"
 setup_test "t14" "${WORK_DIR}/api_blocked.json"
-sed -i '/^NTFY_URL=/d' "$T/.env"
+grep -v '^NTFY_URL=' "$T/.env" > "$T/.env.new" && mv "$T/.env.new" "$T/.env"
 run_expect_failure "NTFY_URL no definida" "Falla indicando la variable que falta"
 echo ""
 

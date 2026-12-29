@@ -5,7 +5,7 @@ Script bash que monitoriza bloqueos de LaLiga via la API de hayahora.futbol y no
 ## Estructura
 
 - `hayahora_monitor.sh` — Script principal. Consulta la API, evalúa el estado por proporción de IPs bloqueadas por ISP y notifica via Ntfy solo cuando hay cambio de estado.
-- `test_hayahora_monitor.sh` — Tests de integración. Levanta servidores HTTP mock (API + Ntfy + Kuma) y verifica transiciones de estado.
+- `test_hayahora_monitor.sh` — Tests de integración. Levanta un servidor HTTP mock (API + Ntfy + Kuma) y verifica transiciones de estado.
 - `env.example` — Plantilla de configuración.
 - `.env` — Configuración real (no en git).
 - `.hayahora_last_state` — Fichero de estado con `true` o `false` (no en git).
@@ -26,4 +26,4 @@ El bloqueo se determina por **proporción**: para cada ISP se calcula el % de IP
 bash test_hayahora_monitor.sh
 ```
 
-Los tests usan servidores Python mock y no necesitan credenciales reales.
+Los tests usan un servidor Python mock (requieren `python3`) y no necesitan credenciales reales.
